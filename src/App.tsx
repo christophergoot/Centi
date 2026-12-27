@@ -157,7 +157,7 @@ function useHash() {
 function Shell({ demo, sheetId, onLeave, onSignOut }: {
   demo: boolean; sheetId: string; onLeave: () => void; onSignOut: () => void
 }) {
-  const { data, syncing, error, posted, dismissPosted, refresh } = useStore()
+  const { data, syncing, error, posted, waiting, dismissPosted, refresh } = useStore()
   const [target, setTarget] = useState<TransactionTarget | null>(null)
   const route = useHash()
   const accountId = route.startsWith('account/') ? decodeURIComponent(route.slice(8)) : ''
@@ -182,6 +182,12 @@ function Shell({ demo, sheetId, onLeave, onSignOut }: {
           <div className="error row spread" role="alert">
             <span>Showing the last loaded version. {error}</span>
             <button onClick={() => void refresh()}>Refresh</button>
+          </div>
+        )}
+        {waiting && !error && (
+          <div className="notice row spread" role="status">
+            <span>Some scheduled transactions are waiting for an exchange rate. {waiting}</span>
+            <button className="quiet" onClick={() => void refresh()}>Refresh</button>
           </div>
         )}
         {posted > 0 && (

@@ -135,3 +135,7 @@ dialog::backdrop { background: #0b1318a6; }
   .top { justify-content: space-between; }
   .top nav { order: 3; width: 100%; margin: 0 0 0 -.7rem; }
 }
+.amount-row { display: grid; grid-template-columns: 1fr 8.5rem; gap: .75rem; align-items: end; }
+.amount-row input, .amount-row select { height: 64px; }
+.kid-head > .totals { display: flex; flex-wrap: wrap; justify-content: start; align-items: baseline; gap: 0 1.1rem; }
+.totals .money + .money { font-size: 1.6rem; }

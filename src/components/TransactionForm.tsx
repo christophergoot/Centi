@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { newId } from '../lib/backend'
 import { formatDate, nextOccurrence, today } from '../lib/dates'
-import { moneyInput, parseMoney } from '../lib/money'
+import { guessCurrency } from '../lib/currency'
+import { formatMoney, moneyInput, parseMoney } from '../lib/money'
+import { convert, getRate } from '../lib/rates'
 import type { Frequency, MoveType, Schedule, Transaction } from '../lib/types'
 import { message, useStore } from '../store'
-import { AccountSelect, ConfirmButton, Dialog } from './ui'
+import { AccountSelect, ConfirmButton, CurrencySelect, Dialog } from './ui'
 
 export type TransactionTarget =
   | { kind: 'new'; type?: MoveType; accountId?: string }
@@ -28,13 +30,25 @@ export function TransactionForm({ target, onClose }: { target: TransactionTarget
   const [type, setType] = useState(record?.type ?? (target.kind === 'new' ? target.type : undefined) ?? 'credit')
   const [accountId, setAccountId] = useState(record?.accountId ?? (target.kind === 'new' ? target.accountId : undefined) ?? '')
   const [toAccountId, setToAccountId] = useState(record?.toAccountId ?? '')
-  const [amount, setAmount] = useState(record ? moneyInput(record.amount) : '')
+  const entered = target.kind === 'transaction'
+    ? { amount: target.record.originalAmount, currency: target.record.originalCurrency }
+    : schedule && { amount: schedule.amount, currency: schedule.currency }
+  const [amount, setAmount] = useState(entered ? moneyInput(entered.amount, entered.currency) : '')
+  // Until someone picks a currency, it follows the chosen account.
+  const [picked, setPicked] = useState(entered?.currency ?? '')
   const [description, setDescription] = useState(record?.description ?? '')
   const [date, setDate] = useState(target.kind === 'transaction' ? target.record.date : schedule?.nextDate ?? now)
   const [frequency, setFrequency] = useState<Frequency>(schedule?.frequency ?? 'once')
   const [endDate, setEndDate] = useState(schedule?.endDate ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  const currencyOf = (account: string) => data.Accounts.find((a) => a.id === account)?.currency ?? ''
+  const accountCurrency = currencyOf(accountId)
+  const toCurrency = type === 'transfer' ? currencyOf(toAccountId) : ''
+  const currency = picked || accountCurrency || guessCurrency()
+  const converts = Boolean(accountCurrency && accountCurrency !== currency) || Boolean(toCurrency && toCurrency !== currency)
+  const typed = parseMoney(amount, currency)
 
   const repeats = frequency !== 'once'
   const becomesSchedule = target.kind === 'schedule' || (target.kind === 'new' && (repeats || date > now))
@@ -43,6 +57,31 @@ export function TransactionForm({ target, onClose }: { target: TransactionTarget
   if (becomesSchedule && !schedule?.paused && date) {
     for (let d = date; d && d <= now && (!endDate || d <= endDate); d = nextOccurrence(date, frequency, d)) dueNow++
   }
+
+  const [preview, setPreview] = useState('')
+  const wantsPreview = converts && !becomesSchedule && typed !== null && accountCurrency && date && date <= now
+  useEffect(() => {
+    setPreview('')
+    if (!wantsPreview) return
+    let stale = false
+    const timer = setTimeout(() => {
+      convert({ originalAmount: typed, originalCurrency: currency }, accountCurrency, toCurrency, date, getRate).then(
+        (c) => {
+          if (stale) return
+          const parts = [
+            accountCurrency !== currency && formatMoney(c.amount, accountCurrency),
+            toCurrency && toCurrency !== currency && `${formatMoney(c.toAmount, toCurrency)} arriving`,
+          ].filter(Boolean)
+          setPreview(`About ${parts.join(', ')}, using the rate from ${formatDate(c.rateDate)}.`)
+        },
+        (e) => !stale && setPreview(message(e)),
+      )
+    }, 300)
+    return () => {
+      stale = true
+      clearTimeout(timer)
+    }
+  }, [wantsPreview, typed, currency, accountCurrency, toCurrency, date])
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true)
@@ -58,35 +97,47 @@ export function TransactionForm({ target, onClose }: { target: TransactionTarget
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const cents = parseMoney(amount)
-    if (cents === null) return setError('Enter an amount above zero, like 5 or 12.50.')
+    if (typed === null) return setError(`Enter an amount above zero that ${currency} allows, like ${moneyInput(1200, currency)}.`)
     if (type === 'transfer' && accountId === toAccountId) return setError('Choose two different accounts.')
     if (repeats && endDate && endDate < date) return setError('The end date is before the first date.')
     const shared = {
-      accountId, amount: cents, description: description.trim(),
+      accountId, description: description.trim(),
       toAccountId: type === 'transfer' ? toAccountId : '',
     }
     void run(() => {
-      if (target.kind === 'transaction') return save('Transactions', { ...target.record, ...shared, type, date })
+      if (target.kind === 'transaction') return saveEntry(target.record)
       const move = type as MoveType
       const end = repeats ? endDate : ''
       if (schedule) {
         const moved = date !== schedule.nextDate || frequency !== schedule.frequency
         return save('Schedules', {
-          ...schedule, ...shared, type: move, frequency, nextDate: date, endDate: end,
+          ...schedule, ...shared, amount: typed, currency, type: move, frequency, nextDate: date, endDate: end,
           anchorDate: moved ? date : schedule.anchorDate,
         })
       }
       if (becomesSchedule) {
         return add('Schedules', {
-          id, ...shared, type: move, frequency, anchorDate: date, nextDate: date, endDate: end,
+          id, ...shared, amount: typed, currency, type: move, frequency, anchorDate: date, nextDate: date, endDate: end,
           paused: false, deleted: false, updatedAt: '',
         })
       }
-      return add('Transactions', {
-        id, ...shared, type, date, scheduleId: '', createdBy: user, deleted: false, updatedAt: '',
-      })
+      return saveEntry()
     })
+
+    async function saveEntry(old?: Transaction) {
+      // Rewording an entry keeps the rate it was made with.
+      const same = old && old.originalAmount === typed && old.originalCurrency === currency && old.date === date
+        && old.type === type && old.accountId === accountId && old.toAccountId === shared.toAccountId
+      if (same) return save('Transactions', { ...old, ...shared })
+      const amounts = await convert({ originalAmount: typed!, originalCurrency: currency }, accountCurrency, toCurrency, date, getRate)
+      if (amounts.amount === 0 || (toCurrency && amounts.toAmount === 0)) {
+        throw new Error('That amount is too small to convert. Enter a larger one.')
+      }
+      const entry = { ...shared, ...amounts, type, date }
+      return old
+        ? save('Transactions', { ...old, ...entry })
+        : add('Transactions', { id, ...entry, scheduleId: '', createdBy: user, deleted: false, updatedAt: '' })
+    }
   }
 
   const remove = () => void run(() =>
@@ -110,10 +161,20 @@ export function TransactionForm({ target, onClose }: { target: TransactionTarget
             ))}
           </fieldset>
         )}
-        <label className="field">Amount
-          <input className="amount" inputMode="decimal" placeholder="0.00" autoComplete="off" autoFocus={!record}
-            value={amount} onChange={(e) => setAmount(e.target.value)} required />
-        </label>
+        <div className="amount-row">
+          <label className="field">Amount
+            <input className="amount" inputMode="decimal" placeholder="0" autoComplete="off" autoFocus={!record}
+              value={amount} onChange={(e) => setAmount(e.target.value)} required />
+          </label>
+          <label className="field">Currency
+            <CurrencySelect data={data} value={currency} onChange={setPicked} disabled={isInterest} />
+          </label>
+        </div>
+        {converts && (
+          <p className="hint" role="status">
+            {becomesSchedule ? 'Converted using the exchange rate on each date it is added.' : preview || 'Converted using the exchange rate on the transaction date.'}
+          </p>
+        )}
         {!isInterest && (
           <label className="field">{type === 'transfer' ? 'From' : 'Account'}
             <AccountSelect data={data} value={accountId} onChange={setAccountId} />

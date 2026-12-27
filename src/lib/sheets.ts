@@ -1,5 +1,5 @@
 import { AuthError, ConflictError, stamp, type Backend } from './backend'
-import { decodeRows, encodeRow, SCHEMA, TABS, type Cell } from './schema'
+import { decodeRows, encodeRow, fillCurrencies, missingColumns, SCHEMA, TABS, type Cell } from './schema'
 import type { Data, Rec, Tab } from './types'
 
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets'
@@ -46,12 +46,23 @@ export class SheetsBackend implements Backend {
 
   async load(): Promise<Data> {
     const all = await this.read(TABS)
-    return Object.fromEntries(TABS.map((t, i) => [t, decodeRows(t, all[i])])) as unknown as Data
+    return fillCurrencies(Object.fromEntries(TABS.map((t, i) => [t, decodeRows(t, all[i])])) as unknown as Data)
+  }
+
+  /** Adds any headings this version needs after the existing ones. */
+  private async upgrade(tab: Tab, header: Cell[]): Promise<Cell[]> {
+    const missing = missingColumns(tab, header)
+    if (!missing.length) return header
+    const full = [...header, ...missing]
+    await call(this.token, `${SHEETS}/${this.id}/values:batchUpdate`, 'POST', {
+      valueInputOption: 'RAW', data: [{ range: `${tab}!A1`, values: [full] }],
+    })
+    return full
   }
 
   async append<T extends Tab>(tab: T, records: Rec<T>[]) {
     if (!records.length) return
-    const header = (await this.read([`${tab}!1:1` as Tab]))[0][0] ?? []
+    const header = await this.upgrade(tab, (await this.read([`${tab}!1:1` as Tab]))[0][0] ?? [])
     // RAW keeps text as text, so a note like "=1+1" is never run as a formula.
     await call(
       this.token,
@@ -64,7 +75,7 @@ export class SheetsBackend implements Backend {
   async update<T extends Tab>(tab: T, records: Rec<T>[]) {
     if (!records.length) return
     const [values] = await this.read([tab])
-    const header = values[0] ?? []
+    const header = await this.upgrade(tab, values[0] ?? [])
     const idCol = header.indexOf('id')
     const stampCol = header.indexOf('updatedAt')
     const data = records.map((rec) => {

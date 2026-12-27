@@ -54,8 +54,8 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 const seedAllowance = async () => {
-  await backend.append('Accounts', [{ id: 'a', kidId: 'k', name: 'Save', interestRate: 2, interestPeriod: 'monthly', interestFrom: '2027-01-01', archived: false, updatedAt: '' }])
-  await backend.append('Schedules', [{ id: 's', type: 'credit', accountId: 'a', toAccountId: '', amount: 1050, description: 'Allowance', frequency: 'weekly', anchorDate: '2027-01-01', nextDate: '2027-01-01', endDate: '', paused: false, deleted: false, updatedAt: '' }])
+  await backend.append('Accounts', [{ id: 'a', kidId: 'k', name: 'Save', currency: 'USD', interestRate: 2, interestPeriod: 'monthly', interestFrom: '2027-01-01', archived: false, updatedAt: '' }])
+  await backend.append('Schedules', [{ id: 's', type: 'credit', accountId: 'a', toAccountId: '', amount: 1050, currency: 'USD', description: 'Allowance', frequency: 'weekly', anchorDate: '2027-01-01', nextDate: '2027-01-01', endDate: '', paused: false, deleted: false, updatedAt: '' }])
 }
 
 describe('SheetsBackend', () => {
@@ -85,6 +85,19 @@ describe('SheetsBackend', () => {
     expect((await backend.load()).Schedules[0].nextDate).toBe('2027-01-01')
     sheet.Schedules[1][4] = 'ten'
     await expect(backend.load()).rejects.toThrow('Schedules tab, row 2: "amount"')
+  })
+  it('upgrades a spreadsheet from before currencies', async () => {
+    await seedAllowance()
+    for (const t of ['Accounts', 'Schedules'] as const) {
+      const at = sheet[t][0].indexOf('currency')
+      sheet[t] = sheet[t].map((row) => row.slice(0, at))
+    }
+    sheet.Transactions[0] = sheet.Transactions[0].slice(0, 11)
+    const { data } = await sync(backend, '2027-01-08')
+    expect(data.Schedules[0].currency).toBe('USD')
+    expect(data.Transactions).toHaveLength(2)
+    expect(sheet.Transactions[0].slice(11)).toEqual(['toAmount', 'originalAmount', 'originalCurrency', 'rate', 'rateDate'])
+    expect(sheet.Schedules[0].at(-1)).toBe('currency')
   })
   it('reports an expired sign-in', async () => {
     vi.stubGlobal('fetch', async () => new Response('{}', { status: 401 }))

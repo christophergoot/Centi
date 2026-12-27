@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { newId } from '../lib/backend'
+import { guessCurrency } from '../lib/currency'
 import { today } from '../lib/dates'
 import { balanceOf } from '../lib/ledger'
 import { formatMoney } from '../lib/money'
 import type { Account, InterestPeriod, Kid } from '../lib/types'
 import { message, useStore } from '../store'
-import { ConfirmButton, Dialog } from './ui'
+import { ConfirmButton, CurrencySelect, Dialog } from './ui'
 
 export const COLORS = ['plum', 'teal', 'rust', 'blue', 'green', 'bronze']
 
@@ -33,6 +34,7 @@ export function KidForm({ kid, onClose }: { kid?: Kid; onClose: () => void }) {
   const [name, setName] = useState(kid?.name ?? '')
   const [color, setColor] = useState(kid?.color ?? COLORS[data.Kids.length % COLORS.length])
   const [first, setFirst] = useState('Spending')
+  const [currency, setCurrency] = useState(guessCurrency)
   const hasAccounts = data.Accounts.some((a) => a.kidId === kid?.id && !a.archived)
 
   const submit = (e: FormEvent) => {
@@ -41,7 +43,7 @@ export function KidForm({ kid, onClose }: { kid?: Kid; onClose: () => void }) {
       if (kid) return save('Kids', { ...kid, name: name.trim(), color })
       await add('Kids', { id: ids[0], name: name.trim(), color, archived: false, updatedAt: '' })
       await add('Accounts', {
-        id: ids[1], kidId: ids[0], name: first.trim(), interestRate: 0, interestPeriod: '', interestFrom: '',
+        id: ids[1], kidId: ids[0], name: first.trim(), currency, interestRate: 0, interestPeriod: '', interestFrom: '',
         archived: false, updatedAt: '',
       })
     })
@@ -53,9 +55,14 @@ export function KidForm({ kid, onClose }: { kid?: Kid; onClose: () => void }) {
           <input value={name} maxLength={40} pattern=".*\S.*" autoFocus={!kid} onChange={(e) => setName(e.target.value)} required />
         </label>
         {!kid && (
-          <label className="field">First account
-            <input value={first} maxLength={40} pattern=".*\S.*" onChange={(e) => setFirst(e.target.value)} required />
-          </label>
+          <div className="pair">
+            <label className="field">First account
+              <input value={first} maxLength={40} pattern=".*\S.*" onChange={(e) => setFirst(e.target.value)} required />
+            </label>
+            <label className="field">Currency
+              <CurrencySelect data={data} value={currency} onChange={setCurrency} />
+            </label>
+          </div>
         )}
         <fieldset className="swatches">
           <legend>Color</legend>
@@ -87,6 +94,7 @@ export function AccountForm({ kidId, account, onClose, onClosed }: {
   const { busy, error, run } = useSave(onClose)
   const [id] = useState(newId)
   const [name, setName] = useState(account?.name ?? '')
+  const [currency, setCurrency] = useState(() => account?.currency ?? guessCurrency())
   const [period, setPeriod] = useState<InterestPeriod>(account?.interestPeriod ?? '')
   const [rate, setRate] = useState(account?.interestRate ? String(account.interestRate) : '')
 
@@ -94,6 +102,9 @@ export function AccountForm({ kidId, account, onClose, onClosed }: {
   const scheduled = data.Schedules.some(
     (s) => !s.deleted && s.nextDate && (s.accountId === account?.id || s.toAccountId === account?.id),
   )
+  // Old amounts would silently change meaning if the currency did.
+  const used = data.Transactions.some((t) => t.accountId === account?.id || t.toAccountId === account?.id)
+    || data.Schedules.some((s) => !s.deleted && (s.accountId === account?.id || s.toAccountId === account?.id))
   const r = Number(rate)
   const yearly = ((1 + r / 100) ** (period === 'weekly' ? 52 : 12) - 1) * 100
 
@@ -102,6 +113,7 @@ export function AccountForm({ kidId, account, onClose, onClosed }: {
     const changed = period !== (account?.interestPeriod ?? '')
     const fields = {
       name: name.trim(),
+      currency,
       interestPeriod: period,
       interestRate: period ? r : 0,
       interestFrom: !period ? '' : changed ? today() : account!.interestFrom,
@@ -118,6 +130,10 @@ export function AccountForm({ kidId, account, onClose, onClosed }: {
           <input value={name} maxLength={40} pattern=".*\S.*" autoFocus={!account} placeholder="Savings"
             onChange={(e) => setName(e.target.value)} required />
         </label>
+        <label className="field">Currency
+          <CurrencySelect data={data} value={currency} onChange={setCurrency} disabled={used} />
+        </label>
+        {used && <p className="hint">The currency can't change once an account has been used.</p>}
         <div className="pair">
           <label className="field">Interest
             <select value={period} onChange={(e) => setPeriod(e.target.value as InterestPeriod)}>
@@ -151,7 +167,7 @@ export function AccountForm({ kidId, account, onClose, onClosed }: {
         </div>
         {account && (balance !== 0 || scheduled) && (
           <p className="hint">
-            To close this account, {[balance !== 0 && `bring its ${formatMoney(balance)} balance to zero`, scheduled && 'delete its schedules']
+            To close this account, {[balance !== 0 && `bring its ${formatMoney(balance, account.currency)} balance to zero`, scheduled && 'delete its schedules']
               .filter(Boolean).join(' and ')} first.
           </p>
         )}

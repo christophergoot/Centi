@@ -3,13 +3,14 @@ import { AuthError, ConflictError, type Backend } from './lib/backend'
 import { today } from './lib/dates'
 import { forgetToken } from './lib/google'
 import { catchUp } from './lib/ledger'
+import { getRate, type GetRate } from './lib/rates'
 import type { Data, Rec, Tab } from './lib/types'
 
 /** Loads everything, posting whatever has come due first. */
-export async function sync(backend: Backend, now = today()): Promise<{ data: Data; posted: number }> {
+export async function sync(backend: Backend, now = today(), rates: GetRate = getRate): Promise<{ data: Data; posted: number; waiting: string }> {
   const data = await backend.load()
-  const due = catchUp(data, now)
-  if (!due.transactions.length && !due.schedules.length && !due.accounts.length) return { data, posted: 0 }
+  const due = await catchUp(data, now, rates)
+  if (!due.transactions.length && !due.schedules.length && !due.accounts.length) return { data, posted: 0, waiting: due.waiting }
   // Entries first, then the "next date" markers. If this stops in between, the
   // next sync finds the same entry IDs already there and just moves the markers.
   await backend.append('Transactions', due.transactions)
@@ -20,7 +21,7 @@ export async function sync(backend: Backend, now = today()): Promise<{ data: Dat
     // The other parent's device moved the markers at the same moment.
     if (!(e instanceof ConflictError)) throw e
   }
-  return { data: await backend.load(), posted: due.transactions.length }
+  return { data: await backend.load(), posted: due.transactions.length, waiting: due.waiting }
 }
 
 interface Store {
@@ -29,6 +30,7 @@ interface Store {
   syncing: boolean
   error: string
   posted: number
+  waiting: string
   dismissPosted(): void
   refresh(): Promise<void>
   add<T extends Tab>(tab: T, ...records: Rec<T>[]): Promise<void>
@@ -52,6 +54,7 @@ export function StoreProvider({ backend, user, canSync, onLeave, children }: {
   const [error, setError] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [posted, setPosted] = useState(0)
+  const [waiting, setWaiting] = useState('')
   const queue = useRef<Promise<unknown>>(Promise.resolve())
 
   const refresh = useCallback(() => {
@@ -61,6 +64,7 @@ export function StoreProvider({ backend, user, canSync, onLeave, children }: {
         const result = await sync(backend)
         setData(result.data)
         setPosted((n) => n + result.posted)
+        setWaiting(result.waiting)
         setError('')
       } catch (e) {
         if (e instanceof AuthError) forgetToken()
@@ -99,12 +103,12 @@ export function StoreProvider({ backend, user, canSync, onLeave, children }: {
       await refresh()
     }
     return {
-      data, user, syncing, error, posted, refresh,
+      data, user, syncing, error, posted, waiting, refresh,
       dismissPosted: () => setPosted(0),
       add: (tab, ...records) => write(() => backend.append(tab, records)),
       save: (tab, ...records) => write(() => backend.update(tab, records)),
     }
-  }, [backend, data, user, syncing, error, posted, refresh])
+  }, [backend, data, user, syncing, error, posted, waiting, refresh])
 
   if (!store) {
     return (

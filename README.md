@@ -4,6 +4,7 @@ A web app for managing kids' money. Two parents sign in with Google and share on
 
 - Several accounts per kid, with money in, money out, and transfers between any accounts
 - One-time scheduled transactions and weekly, two-weekly or monthly repeats
+- A currency for each account, and transactions in any currency, converted at that day's exchange rate
 - Weekly or monthly interest, with its own rate on each account
 - Edit or delete any past transaction
 
@@ -51,6 +52,9 @@ Leave the proxy off so GitHub can issue the HTTPS certificate. When it has, turn
 
 - **Due transactions** are added the next time either parent opens the app, each with its original due date. Until then the spreadsheet doesn't include them.
 - **Interest** is the rate times the average daily balance for the period. Monthly interest is paid on the 1st. Interest that has been paid isn't recalculated if you later edit older transactions, but you can edit the interest entry itself.
+- **Currencies:** a new account suggests the local currency, guessed from the device's time zone. An account's currency can't change once it has been used.
+- **Exchange rates** are for the transaction's date, or the most recent earlier day that has one. The rate and its date are saved with the transaction, so balances don't drift. Changing the amount, currency, account or date converts it again.
+- **Rate sources:** [Frankfurter](https://frankfurter.dev) (central bank rates), with the [currency-api](https://github.com/fawazahmed0/exchange-api) dataset as a backup. Neither needs a key. They are sent only the currency codes and date, never amounts. If both are down, scheduled entries that need a rate wait until the next refresh.
 - **Two parents at once:** if both edit the same item, the second save is refused rather than overwriting the first.
 - **Deleting** marks a row as deleted instead of removing it, so a scheduled entry can't come back.
 - **Editing the spreadsheet by hand** works, but keep the headings, IDs and tab names. You can add your own columns.
@@ -65,4 +69,4 @@ npm run dev
 npm test
 ```
 
-`src/lib/ledger.ts` holds the money rules, `src/lib/sheets.ts` the spreadsheet storage, and `src/lib/google.ts` sign-in.
+`src/lib/ledger.ts` holds the money rules, `src/lib/rates.ts` currency conversion, `src/lib/sheets.ts` the spreadsheet storage, and `src/lib/google.ts` sign-in.

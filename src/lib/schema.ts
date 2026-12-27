@@ -9,18 +9,29 @@ export const SCHEMA: { [T in Tab]: Record<keyof Rec<T> & string, Kind> } = {
   Kids: { id: 'text', name: 'text', color: 'text', archived: 'flag', updatedAt: 'text' },
   Accounts: {
     id: 'text', kidId: 'text', name: 'text', interestRate: 'number', interestPeriod: 'text',
-    interestFrom: 'date', archived: 'flag', updatedAt: 'text',
+    interestFrom: 'date', archived: 'flag', updatedAt: 'text', currency: 'text',
   },
   Transactions: {
     id: 'text', date: 'date', type: 'text', accountId: 'text', toAccountId: 'text', amount: 'money',
     description: 'text', scheduleId: 'text', createdBy: 'text', deleted: 'flag', updatedAt: 'text',
+    toAmount: 'money', originalAmount: 'money', originalCurrency: 'text', rate: 'number', rateDate: 'date',
   },
   Schedules: {
     id: 'text', type: 'text', accountId: 'text', toAccountId: 'text', amount: 'money', description: 'text',
     frequency: 'text', anchorDate: 'date', nextDate: 'date', endDate: 'date', paused: 'flag',
-    deleted: 'flag', updatedAt: 'text',
+    deleted: 'flag', updatedAt: 'text', currency: 'text',
   },
 }
+
+/** Added after the first release. Older spreadsheets get these columns on the next save. */
+const ADDED: Partial<Record<Tab, string[]>> = {
+  Accounts: ['currency'],
+  Transactions: ['toAmount', 'originalAmount', 'originalCurrency', 'rate', 'rateDate'],
+  Schedules: ['currency'],
+}
+
+/** Column headings an older spreadsheet still needs. */
+export const missingColumns = (tab: Tab, header: Cell[]) => (ADDED[tab] ?? []).filter((f) => !header.includes(f))
 
 export const TABS = Object.keys(SCHEMA) as Tab[]
 
@@ -32,7 +43,7 @@ const ALLOWED: Record<string, string[]> = {
 }
 const REQUIRED = new Set(['Transactions.date'])
 
-function decode(kind: Kind, raw: Cell | undefined): unknown {
+function decode(kind: Kind, raw: Cell | undefined, optional = false): unknown {
   const text = String(raw ?? '').trim()
   switch (kind) {
     case 'text':
@@ -46,7 +57,7 @@ function decode(kind: Kind, raw: Cell | undefined): unknown {
     }
     case 'number':
     case 'money': {
-      const n = typeof raw === 'number' ? raw : text === '' && kind === 'number' ? 0 : text === '' ? NaN : Number(text)
+      const n = typeof raw === 'number' ? raw : text === '' && (optional || kind === 'number') ? 0 : text === '' ? NaN : Number(text)
       if (!Number.isFinite(n) || n < 0) throw new Error('is not a valid number')
       return kind === 'money' ? Math.round(n * 100) : n
     }
@@ -58,6 +69,7 @@ export function columnsOf(tab: Tab, header: Cell[]): Map<string, number> {
   const columns = new Map<string, number>()
   for (const field of Object.keys(SCHEMA[tab])) {
     const i = header.indexOf(field)
+    if (i < 0 && ADDED[tab]?.includes(field)) continue
     if (i < 0) throw new Error(`The ${tab} tab of your spreadsheet is missing its "${field}" column.`)
     columns.set(field, i)
   }
@@ -77,7 +89,7 @@ export function decodeRows<T extends Tab>(tab: T, values: Cell[][]): Rec<T>[] {
     for (const [field, kind] of Object.entries(SCHEMA[tab]) as [string, Kind][]) {
       const key = `${tab}.${field}`
       try {
-        const value = decode(kind, row[columns.get(field)!])
+        const value = decode(kind, row[columns.get(field) ?? -1], ADDED[tab]?.includes(field))
         if (ALLOWED[key] && !ALLOWED[key].includes(value as string)) throw new Error('has an unknown value')
         if (REQUIRED.has(key) && !value) throw new Error('is empty')
         rec[field] = value
@@ -88,6 +100,24 @@ export function decodeRows<T extends Tab>(tab: T, values: Cell[][]): Rec<T>[] {
     out.push(rec as unknown as Rec<T>)
   })
   return out
+}
+
+/** Entries from before currencies existed were all in US dollars and never converted. */
+export function fillCurrencies(data: Data): Data {
+  const Accounts = data.Accounts.map((a) => (a.currency ? a : { ...a, currency: 'USD' }))
+  const currency = new Map(Accounts.map((a) => [a.id, a.currency]))
+  return {
+    ...data,
+    Accounts,
+    Transactions: data.Transactions.map((t) => (t.originalCurrency ? t : {
+      ...t,
+      originalCurrency: currency.get(t.accountId) ?? 'USD',
+      originalAmount: t.amount,
+      toAmount: t.type === 'transfer' ? t.amount : 0,
+      rate: 1,
+    })),
+    Schedules: data.Schedules.map((s) => (s.currency ? s : { ...s, currency: currency.get(s.accountId) ?? 'USD' })),
+  }
 }
 
 /** Columns Centi doesn't know about are null, which the Sheets API leaves untouched. */

@@ -1,4 +1,4 @@
-/** All money is held as integer cents. All dates are local calendar days, YYYY-MM-DD. */
+/** All money is held as integer hundredths (see money.ts). All dates are local calendar days, YYYY-MM-DD. */
 
 export interface Kid {
   id: string
@@ -14,6 +14,8 @@ export interface Account {
   id: string
   kidId: string
   name: string
+  /** Three-letter code. Fixed once the account has been used. */
+  currency: string
   /** Percent paid per period, e.g. 2 means 2%. */
   interestRate: number
   interestPeriod: InterestPeriod
@@ -33,7 +35,16 @@ export interface Transaction {
   type: TxType
   accountId: string
   toAccountId: string
+  /** In the currency of `accountId`. */
   amount: number
+  /** For transfers, what arrives, in the currency of `toAccountId`. */
+  toAmount: number
+  /** What was typed in, before any conversion. */
+  originalAmount: number
+  originalCurrency: string
+  /** The exchange rate used, and the day it is from. Empty date when nothing was converted. */
+  rate: number
+  rateDate: string
   description: string
   scheduleId: string
   createdBy: string
@@ -48,7 +59,9 @@ export interface Schedule {
   type: MoveType
   accountId: string
   toAccountId: string
+  /** In `currency`; converted on each due date. */
   amount: number
+  currency: string
   description: string
   frequency: Frequency
   /** Fixes the day of the month, so "the 31st" survives February. */

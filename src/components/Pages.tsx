@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { formatDate, today } from '../lib/dates'
 import { balanceOf, interestPeriodEnd, resume, statement } from '../lib/ledger'
+import { formatMoney } from '../lib/money'
 import type { Account, Kid, Schedule, Transaction } from '../lib/types'
 import { message, useStore } from '../store'
 import { AccountForm, KidForm } from './PeopleForms'
@@ -30,6 +31,9 @@ export function Home() {
         {kids.map((k) => {
           const accounts = data.Accounts.filter((a) => a.kidId === k.id && !a.archived)
           const balances = accounts.map((a) => balanceOf(data.Transactions, a.id))
+          // One total per currency: adding dollars to euros would need a rate that changes daily.
+          const totals = new Map<string, number>()
+          accounts.forEach((a, i) => totals.set(a.currency, (totals.get(a.currency) ?? 0) + balances[i]))
           return (
             <section key={k.id} className="kid" aria-labelledby={`kid-${k.id}`}>
               <header className={`kid-head c-${k.color}`}>
@@ -37,14 +41,14 @@ export function Home() {
                   <h2 id={`kid-${k.id}`}>{k.name}</h2>
                   <button className="on-color" onClick={() => setEditing({ kid: k })}>Edit<span className="sr"> {k.name}</span></button>
                 </div>
-                <Money cents={balances.reduce((a, b) => a + b, 0)} />
+                <div className="totals">{[...totals].map(([c, cents]) => <Money key={c} cents={cents} currency={c} />)}</div>
               </header>
               <ul className="list">
                 {accounts.map((a, i) => (
                   <li key={a.id}>
                     <a className="item" href={`#/account/${encodeURIComponent(a.id)}`}>
                       <span>{a.name}{a.interestPeriod && <small>Earns {interestText(a)}</small>}</span>
-                      <Money cents={balances[i]} />
+                      <Money cents={balances[i]} currency={a.currency} />
                     </a>
                   </li>
                 ))}
@@ -72,6 +76,9 @@ export function AccountPage({ id, open }: { id: string; open: Open }) {
   const lines = statement(data.Transactions, id)
   const upcoming = activeSchedules(data.Schedules).filter((s) => s.accountId === id || s.toAccountId === id)
 
+  const converted = (t: Transaction) =>
+    t.originalCurrency === account.currency ? ''
+      : `${formatMoney(t.originalAmount, t.originalCurrency)}${t.rateDate ? `, rate from ${formatDate(t.rateDate)}` : ''}`
   const detail = (t: Transaction) => {
     if (t.type !== 'transfer') return ''
     return t.accountId === id ? `To ${accountLabel(data, t.toAccountId)}` : `From ${accountLabel(data, t.accountId)}`
@@ -84,7 +91,7 @@ export function AccountPage({ id, open }: { id: string; open: Open }) {
           <h1>{kid?.name}: {account.name}</h1>
           {!account.archived && <button className="on-color" onClick={() => setEditing(true)}>Edit<span className="sr"> account</span></button>}
         </div>
-        <Money cents={lines[0]?.balance ?? 0} />
+        <Money cents={lines[0]?.balance ?? 0} currency={account.currency} />
         {account.archived ? <p>This account is closed.</p> : account.interestPeriod && (
           <p>Earns {interestText(account)}, next paid {formatDate(interestPeriodEnd(account))}</p>
         )}
@@ -110,9 +117,9 @@ export function AccountPage({ id, open }: { id: string; open: Open }) {
               <li key={tx.id}>
                 <button className="item" onClick={() => open({ kind: 'transaction', record: tx })}>
                   <span>{tx.description || 'No description'}
-                    <small>{[formatDate(tx.date), detail(tx)].filter(Boolean).join(' · ')}</small>
+                    <small>{[formatDate(tx.date), detail(tx), converted(tx)].filter(Boolean).join(' · ')}</small>
                   </span>
-                  <span className="figures"><Money cents={change} sign /><small>Balance <Money cents={balance} /></small></span>
+                  <span className="figures"><Money cents={change} currency={account.currency} sign /><small>Balance <Money cents={balance} currency={account.currency} /></small></span>
                 </button>
               </li>
             ))}
@@ -157,7 +164,7 @@ function ScheduleList({ schedules, open }: { schedules: Schedule[]; open: Open }
                   {s.endDate && ` until ${formatDate(s.endDate)}`}
                 </small>
               </span>
-              {s.type === 'transfer' ? <Money cents={s.amount} /> : <Money cents={s.type === 'debit' ? -s.amount : s.amount} sign />}
+              {s.type === 'transfer' ? <Money cents={s.amount} currency={s.currency} /> : <Money cents={s.type === 'debit' ? -s.amount : s.amount} currency={s.currency} sign />}
             </button>
             {s.frequency !== 'once' && (
               <button className="quiet" disabled={busy === s.id} onClick={() => void toggle(s)}>
